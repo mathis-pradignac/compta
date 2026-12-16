@@ -1,0 +1,15 @@
+# Données comptables : ne jamais les versionner
+*.xlsx
+*.xls
+*.csv
+*.ofx
+FEC*.txt
+Sauvegarde*.json
+sauvegarde*.json
+exports/
+
+# Système
+.DS_Store
+Thumbs.db
+.netlify/
+node_modules/
