@@ -1,89 +1,102 @@
-# Pilotage comptable
+# Lewys · Pilotage financier
 
-Application web de pilotage comptable et financier alimentée par l'export bancaire de votre outil de pré-comptabilité (Tiime ou tout export Excel/CSV avec une date, un intitulé et un montant).
+Application web de pilotage comptable et financier de Lewys, alimentée par les exports bancaires (Tiime ou tout export Excel/CSV avec une date, un intitulé et un montant).
 
-Tout se calcule dans le navigateur : aucune donnée n'est envoyée à un serveur, même une fois le site déployé sur Netlify.
+- **Accès protégé** par identifiant et mot de passe, comptes gérés directement dans l'application (section Utilisateurs).
+- **Données stockées sur le serveur** (Netlify Blobs, hébergé à Francfort) et partagées entre tous les utilisateurs autorisés : opérations, règles de classement, réglages, factures suivies, hypothèses du prévisionnel.
+- **Fichiers d'export archivés** à chaque import, téléchargeables depuis Paramétrage.
+- Interface aux couleurs de la charte Lewys.
 
 ## Fonctionnalités
 
-- **Import** d'exports `.xlsx` ou `.csv`, sans doublon : réimporter un export qui chevauche le précédent met seulement à jour libellés, tags et commentaires. Les lignes sans libellé identiques à une opération déjà catégorisée (doublons de synchronisation) sont écartées.
-- **Classement automatique** des libellés dans un plan comptable simplifié (rubriques, comptes PCG, taux de TVA), modifiable dans Paramétrage. Les prélèvements GoCardless groupés sont ventilés client par client et les frais de prélèvement détectés.
-- **Compte de résultat** en soldes intermédiaires de gestion, mois par mois et comparé à N-1. Chaque ligne se déplie par rubrique, puis par fournisseur ou client, jusqu'aux opérations.
-- **Bilan simplifié** reconstitué en partie double (TVA, immobilisations et amortissements, IS provisionné, report à nouveau), avec fonds de roulement, BFR et trésorerie nette.
-- **Trésorerie & CAF**, avec rapprochement bancaire (solde réel saisi, écart, doublons, opérations exclues).
-- **Prévisionnel** 12 à 24 mois avec hypothèses modifiables et trois scénarios.
-- **Clients & paiements** : calendrier des encaissements avec régularisations automatiques et ajustements manuels, statut de chaque client, relances prêtes à copier, factures à suivre, concentration.
-- **Segmentation**, **Charges** (abonnements récurrents, dérives), **TVA**, **Recommandations**.
-- **Exports** : Excel, CSV, FEC, sauvegarde complète JSON.
+- **Import** `.xlsx` / `.csv` sans doublon. Réimporter un export qui chevauche le précédent met seulement à jour libellés, tags et commentaires. Les lignes sans libellé identiques à une opération déjà catégorisée (doublons de synchronisation) sont écartées.
+- **Classement automatique** dans un plan comptable simplifié (rubriques, comptes PCG, taux de TVA), modifiable. Les prélèvements GoCardless groupés sont ventilés par client et les frais de prélèvement détectés.
+- **Compte de résultat** en soldes intermédiaires de gestion, mois par mois, comparé à N-1. Chaque ligne se déplie par rubrique, puis par fournisseur ou client, jusqu'aux opérations.
+- **Bilan simplifié**, **Trésorerie & CAF** avec rapprochement bancaire, **Prévisionnel** 12 à 24 mois avec trois scénarios.
+- **Clients & paiements** : calendrier des encaissements avec régularisations automatiques et ajustements manuels, relances prêtes à copier, factures à suivre.
+- **Segmentation**, **Charges**, **TVA**, **Recommandations**, exports Excel / CSV / FEC, sauvegarde JSON.
 
 ## Structure
 
 ```
-index.html              page, styles et squelette de l'interface
-js/engine.js            moteur comptable (lecture des exports, classement, états, prévisionnel)
-js/app.js               interface (vues, graphiques, stockage, imports/exports)
-js/vendor/              SheetJS Community Edition 0.18.5 (lecture/écriture Excel, licence Apache 2.0)
-netlify.toml            configuration Netlify et en-têtes de sécurité
+index.html                    page et styles (charte Lewys)
+assets/                       logos et favicon
+js/engine.js                  moteur comptable
+js/app.js                     interface
+js/vendor/                    SheetJS CE 0.18.5 (lecture/écriture Excel, licence Apache 2.0)
+netlify/functions/api.mjs     fonction Netlify : routes /api/*
+netlify/lib/core.mjs          comptes, connexion, sessions, stockage (indépendant de Netlify)
+scripts/dev-server.mjs        serveur local sans compte Netlify
+netlify.toml                  configuration Netlify et en-têtes de sécurité
 ```
-
-Aucune dépendance à installer, aucune étape de build.
 
 ## Mise en ligne
 
 ### 1. GitHub
 
+Créez un dépôt **privé**, puis depuis le dossier :
+
 ```bash
-cd pilotage-comptable
 git init
 git add .
-git commit -m "Pilotage comptable"
+git commit -m "Lewys · Pilotage financier"
 git branch -M main
-git remote add origin https://github.com/<votre-compte>/pilotage-comptable.git
+git remote add origin https://github.com/<compte>/lewys-pilotage.git
 git push -u origin main
 ```
 
-Un dépôt **privé** est recommandé. Le code ne contient aucune donnée, mais autant ne pas l'exposer.
-
 ### 2. Netlify
 
-1. Sur app.netlify.com : **Add new site → Import an existing project → GitHub**, puis choisissez le dépôt.
-2. Laissez **Build command** vide et mettez `.` dans **Publish directory** (déjà prévu par `netlify.toml`).
-3. **Deploy**. Chaque `git push` sur `main` redéploie automatiquement.
+1. app.netlify.com → **Add new project → Import an existing project → GitHub** → choisissez le dépôt. Les réglages sont lus dans `netlify.toml` : ne changez rien.
+2. **Deploy**. Aucune variable d'environnement n'est nécessaire.
+3. **Ouvrez le site tout de suite après le premier déploiement** : l'écran propose de créer le compte administrateur (identifiant et mot de passe de votre choix). Cette création n'est possible qu'une seule fois, tant qu'aucun compte n'existe.
 
-Variante sans GitHub : glissez le dossier `pilotage-comptable` sur app.netlify.com/drop.
+Chaque `git push` redéploie ensuite le site, sans toucher aux comptes ni aux données.
 
-## Données et confidentialité
+## Utilisateurs
 
-- Les opérations, règles de classement et réglages sont enregistrés dans le **stockage local du navigateur** (localStorage) de l'appareil utilisé. Le site Netlify ne sert que des fichiers statiques : il ne reçoit jamais vos données.
-- Conséquence : chaque navigateur a ses propres données. Pour passer d'un appareil à l'autre, utilisez **Paramétrage → Sauvegarde complète (JSON)**, puis **Restaurer une sauvegarde** sur l'autre appareil.
-- Vider les données du navigateur efface la comptabilité : faites une sauvegarde JSON régulièrement.
-- Ne versionnez jamais vos exports bancaires ni vos sauvegardes : le `.gitignore` les exclut.
+Section **Utilisateurs** du menu :
 
-### Reprendre les données de la version Claude
+- **Ajouter un utilisateur** (administrateurs) : identifiant, mot de passe (bouton « Générer » pour en créer un solide) et rôle. Une fenêtre récapitule l'adresse, l'identifiant et le mot de passe à transmettre, avec un bouton « Copier ».
+- **Rôles** : *Administrateur* (gère les comptes) ou *Utilisateur* (accès à toute la comptabilité). Il reste toujours au moins un administrateur.
+- **Nouveau mot de passe** pour un compte, **Supprimer** un compte : les sessions ouvertes de la personne sont fermées immédiatement.
+- **Changer mon mot de passe** : chaque utilisateur, depuis la même section.
+- **Dernières connexions** : les 60 dernières tentatives, réussies ou non.
 
-Dans la version hébergée sur Claude : **Paramétrage → Sauvegarde complète (JSON)**. Puis, sur le site Netlify : **Paramétrage → Restaurer une sauvegarde**. Opérations, règles de classement, segments, ajustements du calendrier, factures et hypothèses du prévisionnel sont repris.
+### Mot de passe administrateur oublié
 
-## Différences avec la version Claude
+Un autre administrateur peut le réinitialiser. S'il n'y en a pas : sur app.netlify.com, ouvrez le projet → **Blobs** → store `auth` → supprimez l'entrée `users`. Au prochain accès, le site propose de recréer le compte administrateur. Les données comptables ne sont pas touchées. Recréez ensuite les autres comptes.
 
-- Données propres à chaque navigateur, au lieu d'une base partagée entre vos appareils et vos éditeurs.
-- Le bouton « Analyse de direction financière par Claude » n'apparaît pas : il dépend de Claude.
-- Les fichiers exportés sont téléchargés directement par le navigateur.
+## Sécurité
 
-## Tester en local
+- Mots de passe jamais stockés en clair : empreintes scrypt avec sel, vérifiées côté serveur à temps constant.
+- Session dans un cookie `HttpOnly`, `Secure`, `SameSite=Strict`, signé (HMAC-SHA256) avec une clé générée automatiquement au premier lancement et conservée côté serveur ; durée 7 jours.
+- Verrouillage de 15 minutes après 5 échecs sur un identifiant (20 depuis une même adresse IP).
+- Protection CSRF (en-tête dédié et contrôle d'origine), politique de sécurité de contenu stricte, aucune ressource tierce hors polices Google.
+- Comptes, données et fichiers importés stockés dans Netlify Blobs à Francfort, jamais dans le dépôt GitHub. Le `.gitignore` exclut exports et sauvegardes.
+
+## Reprendre les données de la version Claude
+
+Dans la version Claude : **Paramétrage → Sauvegarde complète (JSON)**. Sur le site Netlify, une fois connecté : **Paramétrage → Restaurer une sauvegarde**. Opérations, règles de classement, ajustements du calendrier clients, factures et hypothèses sont repris, puis enregistrés sur le serveur.
+
+Ne mettez pas ce fichier de sauvegarde dans le dépôt GitHub.
+
+## Développement local
+
+Sans compte Netlify :
 
 ```bash
-cd pilotage-comptable
-python3 -m http.server 8000
+npm install
+npm run dev               # http://localhost:8888
 ```
 
-Puis ouvrez http://localhost:8000.
+Au premier accès, créez le compte administrateur. Les données locales sont écrites dans `.data/` (ignoré par git).
 
 ## Personnaliser
 
-- Rubriques, comptes PCG et taux de TVA par défaut : tableau `RUB` dans `js/engine.js`.
-- Libellés reconnus d'office (catégories Tiime, fournisseurs courants) : objet `DEF` ; codes MCC des paiements par carte : tableau `MCC`.
-- Seuils et réglages par défaut (exercice, amortissement, IS, objectif de trésorerie) : `DEFAULT_SETTINGS`.
+- Rubriques, comptes PCG et taux de TVA : tableau `RUB` dans `js/engine.js` ; libellés reconnus d'office : `DEF` ; codes MCC des paiements par carte : `MCC`.
+- Couleurs, typographies et arrondis : variables CSS en tête de `index.html` (`--brand`, `--gold`, `--lilas`, `--dark`…).
 
 ## Avertissement
 
-Outil de pilotage de gestion fondé sur une comptabilité de trésorerie reconstituée depuis la banque. Les montants HT, la TVA, l'IS et le bilan sont des estimations à valider avec votre expert-comptable.
+Outil de pilotage fondé sur une comptabilité de trésorerie reconstituée depuis la banque. Montants HT, TVA, IS et bilan sont des estimations à valider avec l'expert-comptable.

@@ -1,4 +1,4 @@
-/* Pilotage comptable : moteur comptable (lecture des exports, classement, ventilation, états, prévisionnel). */
+/* Pilotage comptable Lewys : moteur comptable (lecture des exports, classement, ventilation, états, prévisionnel). */
 const Engine=(()=>{
 'use strict';
 /* ---------- dates & nombres ---------- */

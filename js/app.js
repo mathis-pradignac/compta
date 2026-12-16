@@ -1,4 +1,4 @@
-/* Pilotage comptable : interface. Dépend de js/engine.js et de SheetJS (js/vendor). */
+/* Pilotage comptable Lewys : interface. Dépend de js/engine.js et de SheetJS (js/vendor). */
 new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true});
 {
 /* ================= socle : utilitaires, stockage, graphiques ================= */
@@ -37,11 +37,19 @@ async function saveFile(name,data,fallbackText){
 /* ---------- stockage : base de l'artifact (privée : propriétaire et éditeurs), sinon navigateur ---------- */
 const LS='pilotage-compta-v1';
 const canon=o=>JSON.stringify(o,(k,v)=>v&&typeof v==='object'&&!Array.isArray(v)?Object.keys(v).sort().reduce((a,x)=>(a[x]=v[x],a),{}):v);
-const Store={db:null,mode:'init',docs:new Map(),echo:new Map(),chain:Promise.resolve(),pending:0,
+const Store={db:null,mode:'init',user:null,docs:new Map(),echo:new Map(),chain:Promise.resolve(),pending:0,dirty:new Map(),loadedAt:0,
   async init(onData){
-    let db=null;
+    this.onData=onData;let db=null;
     try{if(window.claude&&claude.use)db=await Promise.race([claude.use('db'),new Promise(r=>setTimeout(()=>r(null),25000))])}catch(e){db=null}
-    if(!db){this.mode='local';this.loadLocal();onData(true);return}
+    if(!db&&!window.claude){ // hébergement autonome (Netlify) : serveur protégé par identifiant
+      let r=null;try{r=await fetch('/api/me',{credentials:'same-origin',headers:{'X-Lewys':'1'},cache:'no-store'})}catch(e){}
+      const js=r&&/json/.test(r.headers.get('content-type')||'');
+      if(js&&(r.status===200||r.status===401||r.status===503)){this.mode='api';
+        if(r.status===200){this.user=(await r.json()).user;try{await this.loadApi()}catch(e){showLogin(e.message);return}onData(true)}
+        else{let j={};try{j=await r.json()}catch(e){}showLogin(r.status===503?j.error:'',!!j.setup)}
+        return}
+    }
+    if(!db){this.mode='local';this.loadLocal();if(!window.claude&&location.protocol.startsWith('http'))banner('Serveur indisponible : les données sont conservées dans ce navigateur uniquement.');onData(true);return}
     this.db=db;this.mode='db';let first=true;
     const timer=setTimeout(()=>{if(first)banner('Les données mettent du temps à arriver… la connexion continue en arrière-plan.')},10000);
     db.collection('compta').onSnapshot(snap=>{
@@ -55,16 +63,40 @@ const Store={db:null,mode:'init',docs:new Map(),echo:new Map(),chain:Promise.res
       if(first){first=false;onData(true)}else if(changed)onData(false);
     },err=>{clearTimeout(timer);if(first){first=false;this.mode='local';this.loadLocal();banner('Base de données inaccessible ('+(err&&err.code)+') : les données sont conservées dans ce navigateur uniquement.');onData(true)}});
   },
+  async api(method,path,body,raw){
+    const h={'X-Lewys':'1'};if(body!==undefined&&!raw)h['Content-Type']='application/json';if(raw&&raw.type)h['Content-Type']=raw.type;if(raw&&raw.name)h['X-File-Name']=encodeURIComponent(raw.name);
+    const r=await fetch('/api/'+path,{method,credentials:'same-origin',cache:'no-store',headers:h,body:body===undefined?undefined:raw?body:JSON.stringify(body)});
+    if(r.status===401){this.user=null;showLogin('Session expirée : reconnectez-vous. Vos dernières modifications seront enregistrées ensuite.');const e=new Error('auth');e.code='auth';throw e}
+    if(!r.ok){let m='';try{m=(await r.json()).error}catch(e){}const e=new Error(m||('Erreur serveur '+r.status));e.code='http';e.status=r.status;throw e}
+    return r},
+  async loadApi(){const r=await this.api('GET','docs');const j=await r.json();this.docs=new Map(Object.entries(j.docs||{}));for(const[id,d]of this.dirty){if(d===null)this.docs.delete(id);else this.docs.set(id,d)}this.loadedAt=Date.now()},
+  async login(u,p){const r=await fetch('/api/'+(this.setupMode?'setup':'login'),{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json','X-Lewys':'1'},body:JSON.stringify({login:u,password:p})});
+    let j={};try{j=await r.json()}catch(e){}if(!r.ok){if(r.status===409&&this.setupMode)showLogin(j.error,false);throw new Error(j.error||'Connexion impossible ('+r.status+')')}this.setupMode=false;this.user=j.user;await this.loadApi();this.queue();return j.user},
+  async logout(){if(this.dirty.size){try{await this.flush()}catch(e){}}try{await fetch('/api/logout',{method:'POST',credentials:'same-origin',headers:{'X-Lewys':'1'}})}catch(e){}this.user=null;this.docs=new Map();this.dirty.clear()},
   set(id,data){const js=JSON.stringify(data);this.docs.set(id,JSON.parse(js));
+    if(this.mode==='api'){this.dirty.set(id,JSON.parse(js));return this.queue()}
     if(this.mode!=='db'){this.saveLocal();return Promise.resolve()}
     this.echo.set(id,canon(data));this.pending++;
     this.chain=this.chain.then(()=>this.db.doc('compta/'+id).set(JSON.parse(js))).catch(e=>{console.warn(e);toast(e&&e.code==='quota_exceeded'?'Espace de stockage plein : supprimez d’anciennes données.':e&&e.code==='invalid_argument'?'Enregistrement refusé : il faut être propriétaire ou éditeur.':'Enregistrement impossible, réessayez.')}).finally(()=>{this.pending--});
     return this.chain},
-  del(id){this.docs.delete(id);if(this.mode!=='db'){this.saveLocal();return Promise.resolve()}
+  del(id){this.docs.delete(id);if(this.mode==='api'){this.dirty.set(id,null);return this.queue()}
+    if(this.mode!=='db'){this.saveLocal();return Promise.resolve()}
     this.echo.delete(id);this.chain=this.chain.then(()=>this.db.doc('compta/'+id).delete()).catch(e=>console.warn(e));return this.chain},
+  queue(){this.chain=this.chain.then(()=>this.flush()).catch(()=>{});return this.chain},
+  async flush(){if(!this.user)return;syncState(true);
+    for(const[id,data]of[...this.dirty]){
+      try{if(data===null)await this.api('DELETE','docs/'+id);else await this.api('PUT','docs/'+id,data);if(this.dirty.get(id)===data)this.dirty.delete(id)}
+      catch(e){if(e.code!=='auth'){toast('Enregistrement impossible ('+e.message+'), nouvel essai dans 10 secondes.');clearTimeout(this.rt);this.rt=setTimeout(()=>this.queue(),10000)}syncState();return}}
+    syncState()},
+  async refresh(){if(this.mode!=='api'||!this.user||this.dirty.size||Date.now()-this.loadedAt<60000)return;const before=canon(Object.fromEntries(this.docs));try{await this.loadApi()}catch(e){return}if(canon(Object.fromEntries(this.docs))!==before)this.onData(false)},
   loadLocal(){try{const o=JSON.parse(localStorage.getItem(LS)||'{}');for(const k in o)this.docs.set(k,o[k])}catch(e){}},
   saveLocal(){try{localStorage.setItem(LS,JSON.stringify(Object.fromEntries(this.docs)))}catch(e){toast("Impossible d'enregistrer dans ce navigateur (stockage plein ou bloqué).")}}
 };
+function syncState(busy){const f=$('#syncSt');if(!f)return;f.textContent=Store.dirty.size?(busy?'Enregistrement…':'Modifications en attente d’enregistrement'):'Toutes les modifications sont enregistrées'}
+function showLogin(msg,setup){Store.setupMode=!!setup;document.body.classList.add('locked');$('#login').hidden=false;$('#lgE').textContent=msg||'';$('#lgB').disabled=false;
+  $('#lgT').textContent=setup?'Créer le compte administrateur':'Connexion';$('#lgS').textContent=setup?"Premier accès : choisissez l'identifiant et le mot de passe du compte administrateur (8 caractères minimum). Vous ajouterez ensuite les autres utilisateurs dans la section Utilisateurs.":"Espace réservé à l'équipe Lewys.";
+  $('#lgCw').hidden=!setup;$('#lgC').required=!!setup;$('#lgP').autocomplete=setup?'new-password':'current-password';$('#lgB').textContent=setup?'Créer le compte':'Se connecter';setTimeout(()=>{const u=$('#lgU');if(u&&!u.value)u.focus();else $('#lgP')&&$('#lgP').focus()},50)}
+function hideLogin(){document.body.classList.remove('locked');$('#login').hidden=true;$('#lgP').value=''}
 function banner(m){const b=$('#banner');if(b){b.textContent=m;b.hidden=!m}ui.banner=m}
 
 /* ---------- état ---------- */
@@ -161,20 +193,20 @@ function hbars(items,o={}){const fmt=o.fmt||eur;const M=o.max||Math.max(...items
   return`<div class="hbs">${items.map(i=>`<div class="hb"${i.k?` data-k="${esc(i.k)}"`:''}><span class="hl" title="${esc(i.l)}">${esc(i.l)}</span><span class="ht"><span class="hf" style="width:${Math.max(.6,Math.abs(i.v)/M*100).toFixed(1)}%;background:${i.c||o.color||'var(--s1)'}"></span></span><span class="hv">${esc(fmt(i.v))}${i.s?`<small>${esc(i.s)}</small>`:''}</span></div>`).join('')}</div>`}
 const fxM=m=>U.mLabel(m);const txM=m=>U.mLong(m);const fxD=d=>d.slice(8,10)+'/'+d.slice(5,7)+'/'+d.slice(2,4);const txD=d=>dFr(d);
 /* ================= coque, import, vues financières ================= */
-const VIEWS=[['synthese','Synthèse'],['resultat','Compte de résultat'],['bilan','Bilan'],['tresorerie','Trésorerie & CAF'],['previsionnel','Prévisionnel'],['clients','Clients & paiements'],['segments','Segmentation'],['charges','Charges'],['tva','TVA'],['conseils','Recommandations'],['operations','Opérations'],['parametres','Paramétrage']];
+const VIEWS=[['synthese','Synthèse'],['resultat','Compte de résultat'],['bilan','Bilan'],['tresorerie','Trésorerie & CAF'],['previsionnel','Prévisionnel'],['clients','Clients & paiements'],['segments','Segmentation'],['charges','Charges'],['tva','TVA'],['conseils','Recommandations'],['operations','Opérations'],['parametres','Paramétrage'],['utilisateurs','Utilisateurs']];
 const V={};
 const kpi=(l,v,d,hl)=>`<div class="kpi${hl?' hl':''}"><div class="l">${esc(l)}</div><div class="v">${esc(v)}</div>${d?`<div class="d">${d}</div>`:''}</div>`;
 const bannerHTML=()=>`<div class="banner" id="banner"${ui.banner?'':' hidden'}>${esc(ui.banner)}</div>`;
 
 function renderNav(){
   const late=D?[...D.clients.values()].filter(c=>c.status==='late').length:0;
-  $('#nav').innerHTML=VIEWS.map(([id,l])=>`<a href="#${id}" class="${ui.view===id?'on':''}${id==='clients'&&late?' hc':''}"${ui.view===id?' aria-current="page"':''}>${esc(l)}${id==='clients'&&late?`<span class="cnt" title="${late} client(s) en retard">${late}</span>`:''}</a>`).join('')+
-  `<div class="foot">${Store.mode==='db'?'Données enregistrées dans la base privée de cette page (vous et les éditeurs).':Store.mode==='local'?'Données conservées dans ce navigateur uniquement.':''}${st.imports.length?'<br>Dernier import : '+esc(dFr(st.imports[st.imports.length-1].at.slice(0,10))):''}</div>`;
+  $('#nav').innerHTML=VIEWS.filter(([id])=>id!=='utilisateurs'||Store.mode==='api').map(([id,l])=>`<a href="#${id}" class="${ui.view===id?'on':''}${id==='clients'&&late?' hc':''}"${ui.view===id?' aria-current="page"':''}>${esc(l)}${id==='clients'&&late?`<span class="cnt" title="${late} client(s) en retard">${late}</span>`:''}</a>`).join('')+
+  `<div class="foot">${Store.mode==='db'?'Données enregistrées dans la base privée de cette page (vous et les éditeurs).':Store.mode==='api'?'Données enregistrées sur le serveur sécurisé, accès par identifiant.<br><span id="syncSt">Toutes les modifications sont enregistrées</span>':Store.mode==='local'?'Données conservées dans ce navigateur uniquement.':''}${st.imports.length?'<br>Dernier import : '+esc(dFr(st.imports[st.imports.length-1].at.slice(0,10))):''}</div>`;
 }
 function updateHeader(){
-  $('#coName').textContent=st.settings.company||'Pilotage comptable';
+  $('#coName').textContent=(st.settings.company||'Lewys')+' · Pilotage financier';
   $('#coSub').textContent=D?`${D.tx.length} opérations · données au ${dFr(D.last)}`:st.ready?'Aucune donnée importée':'Chargement…';
-  $('#imp').disabled=!st.ready;
+  $('#imp').disabled=!st.ready;$('#who').hidden=!(Store.mode==='api'&&Store.user);if(Store.user)$('#whoN').textContent=Store.user.name+(Store.user.role==='admin'?' (admin)':'');
   const sel=$('#per');if(!D){sel.innerHTML='<option>Aucune période</option>';sel.disabled=true;$('#perCustom').hidden=true;return}
   sel.disabled=false;P();
   const opts=[...D.fys].reverse().filter(f=>f.start<=D.last).map(f=>['fy:'+f.id,f.label]).concat([['12m','12 derniers mois'],['all','Depuis la création'],['custom','Période personnalisée…']]);
@@ -187,7 +219,7 @@ function render(){
   const main=$('#main');
   if(!st.ready){main.innerHTML='<p style="padding:40px 0">Chargement de la comptabilité…</p>';updateHeader();return}
   updateHeader();
-  if(!D){main.innerHTML=emptyHTML();bindEmpty();return}
+  if(!D&&ui.view!=='utilisateurs'){main.innerHTML=emptyHTML();bindEmpty();return}
   const v=V[ui.view]?ui.view:'synthese';
   try{main.innerHTML=bannerHTML()+V[v].html();V[v].after&&V[v].after()}catch(e){console.error(e);main.innerHTML=`<div class="card"><h2>Erreur d'affichage</h2><p class="note">${esc(e.message)}</p></div>`}
 }
@@ -217,8 +249,9 @@ async function importFile(file){
   <div class="acts"><button class="btn g" data-close>Annuler</button><button class="btn" id="goImp"${todo?'':' disabled'}>${todo?'Importer':'Rien de nouveau'}</button></div>`,(d,close)=>{
     d.querySelector('#goImp').onclick=async()=>{close();
       const a=monthSig(st.tx),b=monthSig(m.tx);const ch=new Set([...Object.keys(a),...Object.keys(b)].filter(k=>a[k]!==b[k]));
-      const wasLast=D?E.fyOf(D,D.last).id:null;
-      st.tx=m.tx;st.imports.push({at:now(),file:file.name,n:p.rows.length,added:m.added,updated:m.updated,dup:all.length,from:ds[0],to:ds[ds.length-1]});
+      const wasLast=D?E.fyOf(D,D.last).id:null;let fileId=null;
+      if(Store.mode==='api'){fileId=Date.now().toString(36)+Math.random().toString(36).slice(2,8);try{await Store.api('PUT','files/'+fileId,file,{type:file.type||'application/octet-stream',name:file.name})}catch(e){fileId=null;if(e.code!=='auth')toast("Import enregistré, mais le fichier d'origine n'a pas pu être archivé.")}}
+      st.tx=m.tx;st.imports.push({at:now(),file:file.name,n:p.rows.length,added:m.added,updated:m.updated,dup:all.length,from:ds[0],to:ds[ds.length-1],fileId,size:file.size,by:Store.user?Store.user.name:''});
       recompute();if(D&&ui.per.mode==='fy'&&(!wasLast||ui.per.fy===wasLast))ui.per.fy=E.fyOf(D,D.last).id;delete cache.P;
       render();toast(`Import terminé : ${m.added} nouvelle(s) opération(s), ${m.updated} mise(s) à jour${all.length?`, ${all.length} doublon(s) écarté(s)`:''}.`);
       await saveMonths(ch);await saveMeta(true)}});
@@ -698,9 +731,10 @@ V.parametres={html(){
     <td><input class="in sm" data-r="pcg" value="${esc(t.pcg)}" style="width:96px" inputmode="numeric" aria-label="Compte"></td><td>${t.rub==='ca'?`<input class="in sm" data-r="seg" list="segL2" value="${esc(t.seg)}" style="width:130px" aria-label="Segment">`:''}</td>
     <td><input class="in sm" data-r="alias" list="tagL" value="${esc((st.rules[t.key]||{}).alias||'')}" style="width:150px" aria-label="Fusionner avec"></td><td>${t.src==='auto'?`<button class="btn g s" data-ok>Valider</button>`:''}</td></tr>`).join('')}</tbody></table></div>
    <div class="pager"><span>Page ${f.page+1} / ${pages}</span><button class="btn g s" id="prPrev"${f.page?'':' disabled'}>Précédente</button><button class="btn g s" id="prNext"${f.page<pages-1?'':' disabled'}>Suivante</button></div></div>
-  <div class="card"><h2>Données</h2><p class="note">${Store.mode==='db'?'Les données sont enregistrées dans la base privée de cette page : vous et les personnes à qui vous donnez un accès Éditeur les retrouvez sur tous vos appareils.':'Les données sont conservées dans ce navigateur uniquement.'} ${D.tx.length} opérations du ${dFr(D.first)} au ${dFr(D.last)}.</p>
-   ${st.imports.length?`<div class="scroll"><table class="stack"><thead><tr><th>Import</th><th>Fichier</th><th>Période</th><th class="n">Nouvelles</th><th class="n">Mises à jour</th></tr></thead><tbody>${[...st.imports].reverse().slice(0,12).map(i=>`<tr><td>${esc(dFr(i.at.slice(0,10)))} ${esc(i.at.slice(11))}</td><td>${esc(i.file)}</td><td>${dFr(i.from)} → ${dFr(i.to)}</td><td class="n">${i.added}</td><td class="n">${i.updated}</td></tr>`).join('')}</tbody></table></div>`:''}
-   <div class="acts" style="margin-top:14px"><button class="btn" id="dImp">Importer un export</button><button class="btn g" id="dFec">Export FEC de la période</button><button class="btn g" id="dXls">Classeur Excel complet</button><button class="btn g" id="dBk">Sauvegarde complète (JSON)</button><button class="btn g" id="dRs">Restaurer une sauvegarde</button><button class="btn g" id="dDel">Tout effacer</button></div></div>`},
+  <div class="card"><h2>Données</h2><p class="note">${Store.mode==='db'?'Les données sont enregistrées dans la base privée de cette page : vous et les personnes à qui vous donnez un accès Éditeur les retrouvez sur tous vos appareils.':Store.mode==='api'?'Les données et les fichiers importés sont enregistrés sur le serveur sécurisé (stockage Netlify en Europe) et partagés par tous les utilisateurs autorisés.':'Les données sont conservées dans ce navigateur uniquement.'} ${D.tx.length} opérations du ${dFr(D.first)} au ${dFr(D.last)}.</p>
+   ${st.imports.length?`<div class="scroll"><table class="stack"><thead><tr><th>Import</th><th>Fichier</th><th>Période</th><th class="n">Nouvelles</th><th class="n">Mises à jour</th><th>Par</th><th></th></tr></thead><tbody>${[...st.imports].reverse().slice(0,20).map(i=>`<tr><td>${esc(dFr(i.at.slice(0,10)))} ${esc(i.at.slice(11))}</td><td>${esc(i.file)}</td><td>${dFr(i.from)} → ${dFr(i.to)}</td><td class="n">${i.added}</td><td class="n">${i.updated}</td><td>${esc(i.by||'')}</td><td>${i.fileId&&Store.mode==='api'?`<button class="btn g s" data-dlimp="${esc(i.fileId)}" data-fn="${esc(i.file)}">Télécharger</button>`:''}</td></tr>`).join('')}</tbody></table></div>`:''}
+   <div class="acts" style="margin-top:14px"><button class="btn" id="dImp">Importer un export</button><button class="btn g" id="dFec">Export FEC de la période</button><button class="btn g" id="dXls">Classeur Excel complet</button><button class="btn g" id="dBk">Sauvegarde complète (JSON)</button><button class="btn g" id="dRs">Restaurer une sauvegarde</button><button class="btn g" id="dDel">Tout effacer</button></div></div>
+  ${Store.mode==='api'?`<div class="card"><h2>Utilisateurs et accès</h2><p class="note">Ajout de comptes, mots de passe et historique des connexions : <a href="#utilisateurs">section Utilisateurs</a>.</p></div>`:''}`},
  after(){
   $('#setF').addEventListener('change',e=>{const t=e.target,k=t.dataset.s;if(!k)return;let v=t.value;if(['fyStart','amortYears','cashMonths','isPayMonth'].includes(k))v=+v;if(['opening','feePer'].includes(k))v=+v||0;if(k==='reducedIS'||k==='dropDup')v=v==='1';st.settings[k]=v;saveMeta();recompute();if(k==='fyStart'||k==='firstFyEnd')ui.per={mode:'fy',fy:null};delete cache.P;render();toast('Paramètre enregistré.')});
   const f=ui.pr;$('#prQ').oninput=e=>{f.q=e.target.value;f.page=0;clearTimeout(V.parametres.t);V.parametres.t=setTimeout(()=>{const pos=e.target.selectionStart;render();const q=$('#prQ');if(q){q.focus();q.setSelectionRange(pos,pos)}},250)};
@@ -710,6 +744,8 @@ V.parametres={html(){
     tr.querySelectorAll('[data-r]').forEach(i=>i.onchange=()=>{const r=i.dataset.r;const patch={[r]:i.value.trim(),ok:true};if(r==='rub')patch.tva='';else if(r!=='alias'&&r!=='seg')patch.rub=D.tags.get(k).rub;if(r==='tva')patch.tva=+i.value;setRule(k,patch,true);render();toast('Règle enregistrée.')});
     const ok=tr.querySelector('[data-ok]');if(ok)ok.onclick=()=>{setRule(k,{rub:D.tags.get(k).rub,ok:true},true);render()}});
   $('#dImp').onclick=()=>$('#file').click();$('#dFec').onclick=()=>fecExport();
+  $$('[data-dlimp]').forEach(b=>b.onclick=async()=>{try{const r=await Store.api('GET','files/'+b.dataset.dlimp);saveFile(b.dataset.fn||'export.xlsx',await r.blob())}catch(e){if(e.code!=='auth')toast('Fichier introuvable : '+e.message)}});
+  if(false)Store.api('GET','log').then(r=>r.json()).then(j=>{const L=j.log||[];$('#logT').innerHTML=L.length?`<div class="scroll"><table class="stack"><thead><tr><th>Date</th><th>Identifiant</th><th>Résultat</th><th>Adresse</th></tr></thead><tbody>${L.map(x=>`<tr><td>${esc(x.at.replace('T',' ').slice(0,16))}</td><td>${esc(x.u)}</td><td>${x.ok?'<span class="bd bd-ok"><i>✓</i>Réussie</span>':'<span class="bd bd-lost"><i>×</i>Échec</span>'}</td><td class="mute">${esc(x.ip||'')}</td></tr>`).join('')}</tbody></table></div>`:'<p class="note">Aucune connexion enregistrée.</p>'}).catch(()=>{const t=$('#logT');if(t)t.innerHTML='<p class="note">Historique indisponible.</p>'});
   $('#dXls').onclick=()=>{const p=P(),T=PL(p.from,p.toEff);const pa=plAoa();const B=BIL(p.toEff);const cp=E.clientPeriod(D,p.from,p.to);
     exportXlsx('Comptabilite '+(st.settings.company||'')+' '+p.toEff+'.xlsx',[['Compte de résultat',pa],['Bilan',[['Bilan au '+dFr(B.T),''],...Object.entries(B.A).map(([k,v])=>['Actif · '+k,v]),...Object.entries(B.P).map(([k,v])=>['Passif · '+k,v])]],['Clients',[['Client','Statut','CA HT','Mensuel','Dernier paiement'],...cp.rows.map(r=>[r.c.name,E.STATUS[r.c.status],r.ht,r.c.mrr,r.c.last])]],['Opérations',[['Date','Intitulé','Libellé','Rubrique','HT','TVA','TTC'],...D.lines.filter(l=>l.d>=p.from&&l.d<=p.to).map(l=>[l.d,D.tx[l.i].lib,D.tags.get(l.k).name,RL(l.rub),l.ht,l.vat,l.ttc])]]])};
   $('#dBk').onclick=()=>{const j=JSON.stringify({app:'pilotage-compta',v:1,exported:now(),settings:st.settings,rules:st.rules,fc:st.fc,imports:st.imports,inv:st.inv,ign:st.ign,alloc:st.alloc,tx:st.tx});saveFile('Sauvegarde comptabilite '+D.last+'.json',j)};
@@ -721,6 +757,36 @@ async function restore(file){let j;try{j=JSON.parse(await file.text())}catch(e){
     const old=[...Store.docs.keys()];Object.assign(st,{tx:j.tx,settings:j.settings||{},rules:j.rules||{},fc:j.fc||null,imports:j.imports||[],inv:j.inv||[],ign:j.ign||[],alloc:j.alloc||{}});recompute();render();
     for(const id of old)if(id.startsWith('tx-')||id.startsWith('inv-'))await Store.del(id);
     await saveMonths(new Set(st.tx.map(t=>t.date.slice(0,7))));for(const i of st.inv){const{id,...v}=i;await Store.set('inv-'+id,v)}await saveMeta(true);toast('Sauvegarde restaurée.')})}
+
+
+/* ---------- UTILISATEURS (version serveur) ---------- */
+const genPw=()=>{const A='ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';const r=new Uint32Array(14);crypto.getRandomValues(r);return Array.from(r,x=>A[x%A.length]).join('').replace(/(.{5})(?=.)/g,'$1-')};
+V.utilisateurs={html(){
+  if(Store.mode!=='api')return`<div class="hd"><div><h1>Utilisateurs</h1><p class="sub">La gestion des comptes est disponible dans la version hébergée (Netlify). Ici, l'accès est géré par le partage de la page.</p></div></div>`;
+  const adm=Store.user&&Store.user.role==='admin';
+  return`<div class="hd"><div><h1>Utilisateurs</h1><p class="sub">Les personnes autorisées à se connecter. ${adm?'En tant qu’administrateur, vous ajoutez, modifiez et supprimez les comptes.':'Seuls les administrateurs peuvent gérer les comptes ; vous pouvez changer votre mot de passe.'}</p></div></div>
+  ${adm?`<div class="card"><h2>Ajouter un utilisateur</h2><p class="note">Transmettez ensuite l'identifiant et le mot de passe à la personne : elle pourra changer son mot de passe depuis cette page.</p>
+   <form id="uF" class="fg" style="align-items:end"><label class="f">Identifiant<input class="in" name="login" required autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="ex. mathis" pattern="[a-zA-Z0-9][a-zA-Z0-9._\-]{1,39}"></label>
+   <label class="f">Mot de passe (8 caractères minimum)<span style="display:flex;gap:6px"><input class="in" name="password" id="uPw" required minlength="8" autocomplete="off" spellcheck="false"><button type="button" class="btn g s" id="uGen">Générer</button></span></label>
+   <label class="f">Rôle<select class="in" name="role"><option value="user">Utilisateur</option><option value="admin">Administrateur</option></select></label><button class="btn">Ajouter</button></form></div>
+  <div class="card"><h2>Comptes</h2><p class="note">Un administrateur gère les comptes ; un utilisateur accède à toute la comptabilité.</p><div id="uL"><p class="note">Chargement…</p></div></div>`:''}
+  <div class="card"><h2>Changer mon mot de passe</h2><form id="pF" class="fg" style="align-items:end"><label class="f">Mot de passe actuel<input class="in" type="password" name="current" required autocomplete="current-password"></label><label class="f">Nouveau mot de passe<input class="in" type="password" name="password" required minlength="8" autocomplete="new-password"></label><label class="f">Confirmation<input class="in" type="password" name="confirm" required autocomplete="new-password"></label><button class="btn">Enregistrer</button></form></div>
+  <div class="card"><h2>Dernières connexions</h2><div id="logT"><p class="note">Chargement…</p></div></div>`},
+ after(){if(Store.mode!=='api')return;const adm=Store.user&&Store.user.role==='admin';
+  const fmt=d=>d?dFr(d.slice(0,10))+' '+d.slice(11,16):'jamais';
+  const draw=L=>{const me=Store.user.name.toLowerCase();$('#uL').innerHTML=`<div class="scroll"><table class="stack"><thead><tr><th>Identifiant</th><th>Rôle</th><th>Créé le</th><th>Dernière connexion</th><th></th></tr></thead><tbody>${L.map(u=>`<tr><td><b>${esc(u.name)}</b>${u.name===me?' <span class="tag">vous</span>':''}</td><td><select class="in sm" data-urole="${esc(u.name)}"${u.name===me?' disabled':''} aria-label="Rôle de ${esc(u.name)}"><option value="user"${u.role!=='admin'?' selected':''}>Utilisateur</option><option value="admin"${u.role==='admin'?' selected':''}>Administrateur</option></select></td><td>${esc(fmt(u.created))}${u.by&&u.by!==u.name?` <span class="mute">par ${esc(u.by)}</span>`:''}</td><td>${esc(fmt(u.last))}</td><td style="white-space:nowrap"><button class="btn g s" data-upw="${esc(u.name)}">Nouveau mot de passe</button>${u.name!==me?` <button class="btn g s" data-udel="${esc(u.name)}">Supprimer</button>`:''}</td></tr>`).join('')}</tbody></table></div>`;
+    $$('[data-urole]').forEach(s=>s.onchange=()=>call('PUT','users/'+encodeURIComponent(s.dataset.urole),{role:s.value},'Rôle mis à jour.'));
+    $$('[data-udel]').forEach(b=>b.onclick=()=>confirmBox('Supprimer ce compte ?',`« ${esc(b.dataset.udel)} » ne pourra plus se connecter. Ses sessions ouvertes sont fermées immédiatement.`,'Supprimer',()=>call('DELETE','users/'+encodeURIComponent(b.dataset.udel),undefined,'Compte supprimé.')));
+    $$('[data-upw]').forEach(b=>b.onclick=()=>{const n=b.dataset.upw;dialog(`<h2>Nouveau mot de passe pour ${esc(n)}</h2><p class="note">Les sessions ouvertes avec l'ancien mot de passe sont fermées. Transmettez le nouveau à la personne.</p><label class="f">Mot de passe (8 caractères minimum)<span style="display:flex;gap:6px"><input class="in" id="npw" minlength="8" autocomplete="off" spellcheck="false" value="${genPw()}"><button type="button" class="btn g s" id="npG">Générer</button></span></label><div class="acts"><button class="btn g" data-close>Annuler</button><button class="btn" id="npS">Enregistrer</button></div>`,(d,close)=>{d.querySelector('#npG').onclick=()=>{d.querySelector('#npw').value=genPw()};d.querySelector('#npS').onclick=()=>{const v=d.querySelector('#npw').value;if(v.length<8){toast('8 caractères minimum.');return}close();call('PUT','users/'+encodeURIComponent(n),{password:v},'Mot de passe de '+n+' modifié.')}})})};
+  const call=async(m,path,body,ok)=>{try{const r=await Store.api(m,path,body);const j=await r.json();if(j.users){j0=j.users;draw(j.users)}toast(ok);return true}catch(e){if(e.code!=='auth')toast(e.message);if(j0)draw(j0);return false}};let j0=null;
+  if(adm){Store.api('GET','users').then(r=>r.json()).then(j=>{j0=j.users;draw(j.users)}).catch(e=>{if(e.code!=='auth')$('#uL').innerHTML='<p class="note">Liste indisponible.</p>'});
+    $('#uGen').onclick=()=>{$('#uPw').value=genPw()};
+    $('#uF').onsubmit=async e=>{e.preventDefault();const f=new FormData(e.target);const login=String(f.get('login')).trim().toLowerCase(),pw=String(f.get('password'));
+      if(await call('POST','users',{login,password:pw,role:f.get('role')},`Compte « ${login} » créé.`)){e.target.reset();dialog(`<h2>Compte créé</h2><p>Transmettez ces informations à la personne :</p><p>Adresse : <b>${esc(location.origin)}</b><br>Identifiant : <b>${esc(login)}</b><br>Mot de passe : <b>${esc(pw)}</b></p><div class="acts"><button class="btn g" id="cpAcc">Copier</button><button class="btn" data-close>Fermer</button></div>`,d=>{d.querySelector('#cpAcc').onclick=()=>copyText(`Accès au pilotage financier Lewys\nAdresse : ${location.origin}\nIdentifiant : ${login}\nMot de passe : ${pw}\n(Vous pourrez changer votre mot de passe dans la section Utilisateurs.)`,'Accès copiés')})}}}
+  $('#pF').onsubmit=async e=>{e.preventDefault();const f=new FormData(e.target);if(f.get('password')!==f.get('confirm')){toast('Les deux mots de passe ne correspondent pas.');return}
+    try{await Store.api('PUT','users/me/password',{current:f.get('current'),password:f.get('password')});e.target.reset();toast('Mot de passe modifié.')}catch(err){if(err.code!=='auth')toast(err.message)}};
+  Store.api('GET','log').then(r=>r.json()).then(j=>{const L=j.log||[];$('#logT').innerHTML=L.length?`<div class="scroll"><table class="stack"><thead><tr><th>Date</th><th>Identifiant</th><th>Résultat</th><th>Adresse</th></tr></thead><tbody>${L.map(x=>`<tr><td>${esc(fmt(x.at))}</td><td>${esc(x.u)}</td><td>${x.ok?'<span class="bd bd-ok"><i>✓</i>Réussie</span>':'<span class="bd bd-lost"><i>×</i>Échec</span>'}</td><td class="mute">${esc(x.ip||'')}</td></tr>`).join('')}</tbody></table></div>`:'<p class="note">Aucune connexion enregistrée.</p>'}).catch(()=>{const t=$('#logT');if(t)t.innerHTML='<p class="note">Historique indisponible.</p>'});
+ }};
 
 /* ---------- démarrage ---------- */
 function start(hot){
@@ -742,6 +808,14 @@ function start(hot){
     const c=e.target.closest('[data-client]');if(c&&!e.target.closest('button,a,input,select')){clientDialog(c.dataset.client)}});
   document.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){const hc=e.target.closest&&e.target.closest('[data-cell]');if(hc){e.preventDefault();hc.click()}}});
   if(window.claude&&claude.hot&&claude.hot.snapshot)claude.hot.snapshot(()=>({ui:{view:ui.view,per:ui.per,plOpen:ui.plOpen,seg:ui.seg,cl:ui.cl,op:ui.op,pr:ui.pr,bilanT:ui.bilanT}}));
+  $('#lgF').onsubmit=async e=>{e.preventDefault();const b=$('#lgB');$('#lgE').textContent='';
+    if(Store.setupMode&&$('#lgP').value!==$('#lgC').value){$('#lgE').textContent='Les deux mots de passe ne correspondent pas.';return}
+    if(Store.setupMode&&$('#lgP').value.length<8){$('#lgE').textContent='Le mot de passe doit contenir au moins 8 caractères.';return}
+    b.disabled=true;
+    try{const u=await Store.login($('#lgU').value.trim(),$('#lgP').value);hideLogin();$('#lgC').value='';Store.onData(true);toast('Bienvenue '+u.name+'.')}catch(err){$('#lgE').textContent=err.message;b.disabled=false;$('#lgP').select()}};
+  $('#logout').onclick=async()=>{await Store.logout();Object.assign(st,{ready:false,tx:[],rules:{},imports:[],fc:null,inv:[],settings:{},ign:[],alloc:{}});D=null;cache={};render();showLogin('Vous êtes déconnecté.')};
+  addEventListener('focus',()=>Store.refresh());document.addEventListener('visibilitychange',()=>{if(!document.hidden)Store.refresh()});
+  addEventListener('beforeunload',e=>{if(Store.dirty.size){e.preventDefault();e.returnValue=''}});
   render();
   Store.init(first=>{fromDocs();const was=st.ready;st.ready=true;recompute();if(!was&&!(h&&h.seg))ui.seg=st.settings.segMode==='custom'?'custom':'auto';if(D&&ui.per.mode==='fy'&&ui.per.fy&&!D.fys.some(f=>f.id===ui.per.fy))ui.per.fy=null;render()});
 }
