@@ -186,6 +186,7 @@ export function createApi({ data, files, auth, env = {} }) {
         const origin = req.headers.get('origin');
         if (req.headers.get('x-lewys') !== '1' || (origin && origin !== url.origin)) return json(403, { error: 'Requête refusée.' });
       }
+      if (path === 'health' && method === 'GET') { await secret(); return json(200, { ok: true, message: 'Fonction serveur et stockage opérationnels.', comptes: Object.keys(await getUsers()).length > 0 }); }
       if (path === 'login' && method === 'POST') return await login(req, ctx.ip);
       if (path === 'setup' && method === 'POST') return await setup(req, ctx.ip);
       if (path === 'logout' && method === 'POST') return json(200, { ok: true }, { 'Set-Cookie': cookie('', 0) });

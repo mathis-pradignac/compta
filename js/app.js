@@ -42,14 +42,15 @@ const Store={db:null,mode:'init',user:null,docs:new Map(),echo:new Map(),chain:P
     this.onData=onData;let db=null;
     try{if(window.claude&&claude.use)db=await Promise.race([claude.use('db'),new Promise(r=>setTimeout(()=>r(null),25000))])}catch(e){db=null}
     if(!db&&!window.claude){ // hébergement autonome (Netlify) : serveur protégé par identifiant
-      let r=null;try{r=await fetch('/api/me',{credentials:'same-origin',headers:{'X-Lewys':'1'},cache:'no-store'})}catch(e){}
+      let r=null;try{r=await fetch('/api/me',{credentials:'same-origin',headers:{'X-Lewys':'1'},cache:'no-store'})}catch(e){this.diag={code:'reseau'}}
+      if(r)this.diag={code:r.status,json:/json/.test(r.headers.get('content-type')||'')};
       const js=r&&/json/.test(r.headers.get('content-type')||'');
       if(js&&(r.status===200||r.status===401||r.status===503)){this.mode='api';
         if(r.status===200){this.user=(await r.json()).user;try{await this.loadApi()}catch(e){showLogin(e.message);return}onData(true)}
         else{let j={};try{j=await r.json()}catch(e){}showLogin(r.status===503?j.error:'',!!j.setup)}
         return}
     }
-    if(!db){this.mode='local';this.loadLocal();if(!window.claude&&location.protocol.startsWith('http'))banner('Serveur indisponible : les données sont conservées dans ce navigateur uniquement.');onData(true);return}
+    if(!db){this.mode='local';this.loadLocal();if(!window.claude&&location.protocol.startsWith('http')){banner('Serveur non joignable : les données ne sont PAS enregistrées sur le serveur, seulement dans ce navigateur. Voir la section Utilisateurs pour la cause et la solution.');setTimeout(()=>{if(ui.view!=='utilisateurs')serverDialog()},400)}onData(true);return}
     this.db=db;this.mode='db';let first=true;
     const timer=setTimeout(()=>{if(first)banner('Les données mettent du temps à arriver… la connexion continue en arrière-plan.')},10000);
     db.collection('compta').onSnapshot(snap=>{
@@ -200,7 +201,7 @@ const bannerHTML=()=>`<div class="banner" id="banner"${ui.banner?'':' hidden'}>$
 
 function renderNav(){
   const late=D?[...D.clients.values()].filter(c=>c.status==='late').length:0;
-  $('#nav').innerHTML=VIEWS.filter(([id])=>id!=='utilisateurs'||Store.mode==='api').map(([id,l])=>`<a href="#${id}" class="${ui.view===id?'on':''}${id==='clients'&&late?' hc':''}"${ui.view===id?' aria-current="page"':''}>${esc(l)}${id==='clients'&&late?`<span class="cnt" title="${late} client(s) en retard">${late}</span>`:''}</a>`).join('')+
+  $('#nav').innerHTML=VIEWS.map(([id,l])=>`<a href="#${id}" class="${ui.view===id?'on':''}${id==='clients'&&late?' hc':''}"${ui.view===id?' aria-current="page"':''}>${esc(l)}${id==='clients'&&late?`<span class="cnt" title="${late} client(s) en retard">${late}</span>`:''}</a>`).join('')+
   `<div class="foot">${Store.mode==='db'?'Données enregistrées dans la base privée de cette page (vous et les éditeurs).':Store.mode==='api'?'Données enregistrées sur le serveur sécurisé, accès par identifiant.<br><span id="syncSt">Toutes les modifications sont enregistrées</span>':Store.mode==='local'?'Données conservées dans ce navigateur uniquement.':''}${st.imports.length?'<br>Dernier import : '+esc(dFr(st.imports[st.imports.length-1].at.slice(0,10))):''}</div>`;
 }
 function updateHeader(){
@@ -759,10 +760,25 @@ async function restore(file){let j;try{j=JSON.parse(await file.text())}catch(e){
     await saveMonths(new Set(st.tx.map(t=>t.date.slice(0,7))));for(const i of st.inv){const{id,...v}=i;await Store.set('inv-'+id,v)}await saveMeta(true);toast('Sauvegarde restaurée.')})}
 
 
+/* ---------- diagnostic serveur (version Netlify) ---------- */
+function serverHelp(){const d=Store.diag||{};const c=d.code;
+  const cause=c==='reseau'?"Le serveur n'a pas répondu (coupure réseau ou site indisponible).":c===404||(c&&!d.json)?"La fonction serveur <b>/api</b> n'est pas déployée sur ce site (réponse "+esc(String(c))+").":"La fonction serveur répond avec une erreur (code "+esc(String(c||'inconnu'))+").";
+  return`<div class="card"><h2>Pourquoi les données ne sont pas enregistrées sur le serveur</h2><p>${cause}</p>
+  <p class="note">Tant que ce n'est pas corrigé, chaque navigateur garde ses propres données et aucun identifiant n'est demandé.</p>
+  <h3 style="margin-top:14px">Vérifications, dans l'ordre</h3><ol class="note" style="padding-inline-start:20px;line-height:1.7">
+  <li>Le site doit être <b>relié au dépôt GitHub</b> (Netlify → Add new project → Import an existing project → GitHub). Un site publié par glisser-déposer (Netlify Drop) n'exécute pas la fonction serveur.</li>
+  <li>Le dépôt doit contenir, <b>à la racine</b> : <code>package.json</code>, <code>netlify.toml</code>, <code>netlify/functions/api.mjs</code> et <code>netlify/lib/core.mjs</code>.</li>
+  <li>Dans Netlify → <b>Deploys</b> → dernier déploiement : le statut doit être « Published » et la rubrique <b>Functions</b> doit lister <code>api</code>. Sinon, ouvrez le journal de déploiement (Deploy log) pour voir l'erreur.</li>
+  <li>Après un ajout de fichiers, relancez si besoin : Deploys → Trigger deploy → Deploy project.</li>
+  <li>Si la fonction est listée mais renvoie une erreur : Netlify → Logs → Functions → <code>api</code>.</li></ol>
+  <div class="acts" style="margin-top:12px"><button class="btn" data-reload>Réessayer</button><a class="btn g" href="/api/health" target="_blank" rel="noopener">Tester /api/health</a></div></div>`}
+function serverDialog(){dialog(`<h2>Serveur non joignable</h2><p>Ce site n'arrive pas à joindre sa fonction serveur : <b>les données ne sont pas enregistrées sur le serveur</b> et aucun identifiant n'est demandé.</p><p class="note">La cause et la marche à suivre sont dans la section Utilisateurs.</p><div class="acts"><button class="btn g" data-close>Continuer quand même</button><button class="btn" id="sdGo">Voir la cause</button></div>`,(d,close)=>{d.querySelector('#sdGo').onclick=()=>{close();go('utilisateurs')}})}
+
 /* ---------- UTILISATEURS (version serveur) ---------- */
 const genPw=()=>{const A='ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';const r=new Uint32Array(14);crypto.getRandomValues(r);return Array.from(r,x=>A[x%A.length]).join('').replace(/(.{5})(?=.)/g,'$1-')};
 V.utilisateurs={html(){
-  if(Store.mode!=='api')return`<div class="hd"><div><h1>Utilisateurs</h1><p class="sub">La gestion des comptes est disponible dans la version hébergée (Netlify). Ici, l'accès est géré par le partage de la page.</p></div></div>`;
+  if(Store.mode==='db')return`<div class="hd"><div><h1>Utilisateurs</h1><p class="sub">Dans cette version Claude, les données sont déjà enregistrées dans la base de l'application, et l'accès se gère avec le bouton Partager : donnez le rôle Éditeur aux personnes qui doivent voir et modifier la comptabilité. La gestion des comptes par identifiant et mot de passe se trouve dans la version hébergée sur Netlify.</p></div></div>`;
+  if(Store.mode!=='api')return`<div class="hd"><div><h1>Utilisateurs</h1><p class="sub">La connexion par identifiant et la gestion des comptes ne sont pas actives : ce site ne joint pas son serveur.</p></div></div>${serverHelp()}`;
   const adm=Store.user&&Store.user.role==='admin';
   return`<div class="hd"><div><h1>Utilisateurs</h1><p class="sub">Les personnes autorisées à se connecter. ${adm?'En tant qu’administrateur, vous ajoutez, modifiez et supprimez les comptes.':'Seuls les administrateurs peuvent gérer les comptes ; vous pouvez changer votre mot de passe.'}</p></div></div>
   ${adm?`<div class="card"><h2>Ajouter un utilisateur</h2><p class="note">Transmettez ensuite l'identifiant et le mot de passe à la personne : elle pourra changer son mot de passe depuis cette page.</p>
@@ -803,7 +819,7 @@ function start(hot){
   addEventListener('dragleave',()=>{if(--dc<=0){dc=0;ov.style.display='none'}});
   addEventListener('dragover',e=>e.preventDefault());
   addEventListener('drop',e=>{e.preventDefault();dc=0;ov.style.display='none';const f=e.dataTransfer&&e.dataTransfer.files[0];if(f)importFile(f)});
-  document.addEventListener('click',e=>{const r=e.target.closest('[data-relance]');if(r){const c=D&&D.clients.get(r.dataset.relance);if(c)copyText(relanceText(c),'E-mail de relance copié');return}
+  document.addEventListener('click',e=>{if(e.target.closest('[data-reload]')){location.reload();return}const r=e.target.closest('[data-relance]');if(r){const c=D&&D.clients.get(r.dataset.relance);if(c)copyText(relanceText(c),'E-mail de relance copié');return}
     const hc=e.target.closest('[data-cell]');if(hc){const[k,m]=hc.dataset.cell.split('|');monthDialog(k,m);return}
     const c=e.target.closest('[data-client]');if(c&&!e.target.closest('button,a,input,select')){clientDialog(c.dataset.client)}});
   document.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){const hc=e.target.closest&&e.target.closest('[data-cell]');if(hc){e.preventDefault();hc.click()}}});
