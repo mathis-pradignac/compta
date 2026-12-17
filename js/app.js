@@ -3,6 +3,9 @@ new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:no
 {
 /* ================= socle : utilitaires, stockage, graphiques ================= */
 const E=Engine,U=E.util;
+// affichée dans un hub : uniquement via l'adresse /embed, dans un cadre
+const EMBED=/^\/embed\/?$/.test(location.pathname)&&(()=>{try{return window.self!==window.top}catch(e){return true}})();
+if(EMBED)document.documentElement.classList.add('embedded');
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const eur=U.eur,pct=U.pct,dFr=U.dFr,r2=U.r2,sum=U.sum;
@@ -786,6 +789,10 @@ V.utilisateurs={html(){
    <label class="f">Mot de passe (8 caractères minimum)<span style="display:flex;gap:6px"><input class="in" name="password" id="uPw" required minlength="8" autocomplete="off" spellcheck="false"><button type="button" class="btn g s" id="uGen">Générer</button></span></label>
    <label class="f">Rôle<select class="in" name="role"><option value="user">Utilisateur</option><option value="admin">Administrateur</option></select></label><button class="btn">Ajouter</button></form></div>
   <div class="card"><h2>Comptes</h2><p class="note">Un administrateur gère les comptes ; un utilisateur accède à toute la comptabilité.</p><div id="uL"><p class="note">Chargement…</p></div></div>`:''}
+  ${adm?`<div class="card"><h2>Intégration dans un hub</h2><p class="note">Pour afficher l'application dans un autre site (hub interne, portail), indiquez l'adresse de ce site, une par ligne. Seuls ces sites pourront l'intégrer ; l'adresse principale reste protégée.</p>
+   <form id="eF" class="fg" style="align-items:end"><label class="f" style="flex:1 1 320px">Adresses des hubs autorisés<textarea class="in" id="eO" rows="3" spellcheck="false" placeholder="https://hub.lewys.fr"></textarea></label><button class="btn">Enregistrer</button></form>
+   <p class="note" style="margin-top:12px">Adresse à mettre dans le hub : <b>${esc(location.origin)}/embed</b></p>
+   <div class="acts" style="justify-content:flex-start"><button class="btn g s" id="eCp">Copier le code d'intégration</button><a class="btn g s" href="/embed" target="_blank" rel="noopener">Tester /embed</a></div></div>`:''}
   <div class="card"><h2>Changer mon mot de passe</h2><form id="pF" class="fg" style="align-items:end"><label class="f">Mot de passe actuel<input class="in" type="password" name="current" required autocomplete="current-password"></label><label class="f">Nouveau mot de passe<input class="in" type="password" name="password" required minlength="8" autocomplete="new-password"></label><label class="f">Confirmation<input class="in" type="password" name="confirm" required autocomplete="new-password"></label><button class="btn">Enregistrer</button></form></div>
   <div class="card"><h2>Dernières connexions</h2><div id="logT"><p class="note">Chargement…</p></div></div>`},
  after(){if(Store.mode!=='api')return;const adm=Store.user&&Store.user.role==='admin';
@@ -797,6 +804,10 @@ V.utilisateurs={html(){
   const call=async(m,path,body,ok)=>{try{const r=await Store.api(m,path,body);const j=await r.json();if(j.users){j0=j.users;draw(j.users)}toast(ok);return true}catch(e){if(e.code!=='auth')toast(e.message);if(j0)draw(j0);return false}};let j0=null;
   if(adm){Store.api('GET','users').then(r=>r.json()).then(j=>{j0=j.users;draw(j.users)}).catch(e=>{if(e.code!=='auth')$('#uL').innerHTML='<p class="note">Liste indisponible.</p>'});
     $('#uGen').onclick=()=>{$('#uPw').value=genPw()};
+    Store.api('GET','embed').then(r=>r.json()).then(j=>{$('#eO').value=(j.origins||[]).join('\n')}).catch(()=>{});
+    $('#eF').onsubmit=async e=>{e.preventDefault();const origins=$('#eO').value.split(/[\s,;]+/).map(s=>s.trim()).filter(Boolean);
+      try{const r=await Store.api('PUT','embed',{origins});const j=await r.json();$('#eO').value=j.origins.join('\n');toast(j.origins.length?'Hubs autorisés : '+j.origins.join(', '):'Plus aucun hub autorisé.')}catch(err){if(err.code!=='auth')toast(err.message)}};
+    $('#eCp').onclick=()=>copyText(`<iframe src="${location.origin}/embed" title="Lewys · Pilotage financier" style="width:100%;height:100%;min-height:720px;border:0" allow="clipboard-write; storage-access"></iframe>`,"Code d'intégration copié");
     $('#uF').onsubmit=async e=>{e.preventDefault();const f=new FormData(e.target);const login=String(f.get('login')).trim().toLowerCase(),pw=String(f.get('password'));
       if(await call('POST','users',{login,password:pw,role:f.get('role')},`Compte « ${login} » créé.`)){e.target.reset();dialog(`<h2>Compte créé</h2><p>Transmettez ces informations à la personne :</p><p>Adresse : <b>${esc(location.origin)}</b><br>Identifiant : <b>${esc(login)}</b><br>Mot de passe : <b>${esc(pw)}</b></p><div class="acts"><button class="btn g" id="cpAcc">Copier</button><button class="btn" data-close>Fermer</button></div>`,d=>{d.querySelector('#cpAcc').onclick=()=>copyText(`Accès au pilotage financier Lewys\nAdresse : ${location.origin}\nIdentifiant : ${login}\nMot de passe : ${pw}\n(Vous pourrez changer votre mot de passe dans la section Utilisateurs.)`,'Accès copiés')})}}}
   $('#pF').onsubmit=async e=>{e.preventDefault();const f=new FormData(e.target);if(f.get('password')!==f.get('confirm')){toast('Les deux mots de passe ne correspondent pas.');return}
@@ -828,7 +839,12 @@ function start(hot){
     if(Store.setupMode&&$('#lgP').value!==$('#lgC').value){$('#lgE').textContent='Les deux mots de passe ne correspondent pas.';return}
     if(Store.setupMode&&$('#lgP').value.length<8){$('#lgE').textContent='Le mot de passe doit contenir au moins 8 caractères.';return}
     b.disabled=true;
-    try{const u=await Store.login($('#lgU').value.trim(),$('#lgP').value);hideLogin();$('#lgC').value='';Store.onData(true);toast('Bienvenue '+u.name+'.')}catch(err){$('#lgE').textContent=err.message;b.disabled=false;$('#lgP').select()}};
+    // dans un hub, certains navigateurs (Safari) demandent l'accès aux cookies au moment du clic
+    if(EMBED&&document.hasStorageAccess){try{if(!await document.hasStorageAccess())await document.requestStorageAccess()}catch(e){}}
+    try{const u=await Store.login($('#lgU').value.trim(),$('#lgP').value);hideLogin();$('#lgC').value='';Store.onData(true);toast('Bienvenue '+u.name+'.')}catch(err){
+      if(err.code==='auth')$('#lgE').innerHTML=EMBED?'Le navigateur bloque la connexion à l\'intérieur du hub (cookies tiers bloqués). <a href="/" target="_blank" rel="noopener">Ouvrir l\'application dans un nouvel onglet</a>, ou autorisez les cookies de ce site dans le navigateur.':'La session n\'a pas pu être enregistrée : vérifiez que le navigateur accepte les cookies de ce site.';
+      else $('#lgE').textContent=err.message;b.disabled=false;$('#lgP').select()}};
+  if(EMBED)$('#popout').hidden=false;
   $('#logout').onclick=async()=>{await Store.logout();Object.assign(st,{ready:false,tx:[],rules:{},imports:[],fc:null,inv:[],settings:{},ign:[],alloc:{}});D=null;cache={};render();showLogin('Vous êtes déconnecté.')};
   addEventListener('focus',()=>Store.refresh());document.addEventListener('visibilitychange',()=>{if(!document.hidden)Store.refresh()});
   addEventListener('beforeunload',e=>{if(Store.dirty.size){e.preventDefault();e.returnValue=''}});

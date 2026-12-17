@@ -28,14 +28,64 @@ function checkPassword(password, stored) {
 }
 const err = (status, message) => Object.assign(new Error(message), { status });
 
-export function createApi({ data, files, auth, env = {} }) {
+// Intégration dans un hub (iframe) : adresses des sites autorisés à afficher l'application.
+const CSP_BASE = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'";
+const SHARED_SUFFIX = /\.(netlify\.app|netlify\.com|vercel\.app|github\.io|pages\.dev|web\.app|firebaseapp\.com|herokuapp\.com|onrender\.com|azurewebsites\.net|webflow\.io|wixsite\.com|framer\.website)$/;
+export function normOrigin(input) {
+  let s = String(input || '').trim().replace(/\/+$/, '');
+  if (!s) return null;
+  if (!/^[a-z]+:\/\//i.test(s)) s = 'https://' + s;
+  const wild = /^https:\/\/\*\.([a-z0-9-]+(\.[a-z0-9-]+)+)$/i.exec(s);
+  if (wild) {
+    const host = wild[1].toLowerCase();
+    if (SHARED_SUFFIX.test('.' + host)) throw err(400, `« *.${host} » autoriserait n'importe quel site hébergé chez ce prestataire : indiquez l'adresse exacte du hub.`);
+    return 'https://*.' + host;
+  }
+  let u; try { u = new URL(s); } catch { throw err(400, `Adresse invalide : « ${String(input).slice(0, 80)} ».`); }
+  const local = /^(localhost|127\.0\.0\.1)$/.test(u.hostname);
+  if (u.protocol !== 'https:' && !(u.protocol === 'http:' && local)) throw err(400, `L'adresse doit commencer par https:// : « ${String(input).slice(0, 80)} ».`);
+  if (u.username || u.password || !/^[a-z0-9.-]+$/i.test(u.hostname)) throw err(400, `Adresse invalide : « ${String(input).slice(0, 80)} ».`);
+  return u.origin;
+}
+
+export function createApi({ data, files, auth, env = {}, loadPage = null }) {
   const insecure = env.COOKIE_INSECURE === '1';
   let secretCache = null;
 
   const json = (status, body, headers = {}) => new Response(JSON.stringify(body), {
     status, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...headers },
   });
-  const cookie = (value, maxAge) => `lw_session=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${insecure ? '' : '; Secure'}`;
+  // SameSite=None + Partitioned : la session fonctionne aussi quand l'application est affichée dans un hub (iframe).
+  // La protection contre les requêtes d'un autre site reste assurée par l'en-tête X-Lewys et le contrôle d'origine.
+  const cookie = (value, maxAge) => `lw_session=${value}; Path=/; HttpOnly; Max-Age=${maxAge}${insecure ? '; SameSite=Lax' : '; Secure; SameSite=None; Partitioned'}`;
+
+  const getEmbed = async () => (await auth.get('embed', { type: 'json' })) || { origins: [] };
+  let pageCache = null;
+  async function embedPage(req) {
+    if (!loadPage) return new Response('Introuvable', { status: 404 });
+    if (!pageCache || Date.now() - pageCache.at > 60000) pageCache = { html: await loadPage(req), at: Date.now() };
+    const { origins } = await getEmbed();
+    const ancestors = ["'self'", ...origins].join(' ');
+    return new Response(pageCache.html, { status: 200, headers: {
+      'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store',
+      'Content-Security-Policy': `${CSP_BASE}; frame-ancestors ${ancestors}`,
+      'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex, nofollow',
+      'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=()',
+      'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
+    } });
+  }
+  async function embedApi(req, me) {
+    if (req.method.toUpperCase() === 'GET') return json(200, await getEmbed());
+    if (req.method.toUpperCase() !== 'PUT') throw err(405, 'Méthode non autorisée.');
+    if (me.role !== 'admin') throw err(403, 'Réservé aux administrateurs.');
+    const body = await readJson(req, 20000);
+    const list = Array.isArray(body.origins) ? body.origins : [];
+    if (list.length > 10) throw err(400, '10 adresses au maximum.');
+    const origins = [...new Set(list.map(normOrigin).filter(Boolean))];
+    const cfg = { origins, by: me.name, at: new Date().toISOString() };
+    await auth.setJSON('embed', cfg);
+    return json(200, cfg);
+  }
 
   // clé de signature générée une seule fois, puis conservée dans le store
   async function secret() {
@@ -181,6 +231,7 @@ export function createApi({ data, files, auth, env = {} }) {
     const path = url.pathname.replace(/^\/api\/?/, '').replace(/\/+$/, '');
     const method = req.method.toUpperCase();
     try {
+      if (url.pathname.replace(/\/+$/, '') === '/embed') return method === 'GET' || method === 'HEAD' ? await embedPage(req) : json(405, { error: 'Méthode non autorisée.' });
       if (method !== 'GET' && method !== 'HEAD') {
         // anti-CSRF : en-tête dédié (impossible depuis un autre site sans CORS) et même origine
         const origin = req.headers.get('origin');
@@ -196,6 +247,7 @@ export function createApi({ data, files, auth, env = {} }) {
       if (path === 'me') return json(200, { user: pub(me) });
       if (path === 'log' && method === 'GET') return json(200, { log: (await auth.get('log', { type: 'json' })) || [] });
       if (path === 'users' || path.startsWith('users/')) return await usersApi(req, me, path.slice(6));
+      if (path === 'embed') return await embedApi(req, me);
 
       if (path === 'docs' && method === 'GET') {
         const { blobs } = await data.list();

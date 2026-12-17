@@ -36,14 +36,14 @@ class FileStore {
   async list() { return { blobs: (await fsp.readdir(this.dir)).filter((f) => !f.endsWith('.meta')).map((f) => ({ key: decodeURIComponent(f), etag: '' })) }; }
 }
 
-const api = createApi({ data: new FileStore('compta'), files: new FileStore('imports'), auth: new FileStore('auth'), env });
+const api = createApi({ data: new FileStore('compta'), files: new FileStore('imports'), auth: new FileStore('auth'), env, loadPage: () => fsp.readFile(path.join(root, 'index.html'), 'utf8') });
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml', '.json': 'application/json', '.txt': 'text/plain; charset=utf-8', '.ico': 'image/x-icon', '.webp': 'image/webp' };
 const CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'";
 
 http.createServer(async (req, res) => {
   try {
     const host = req.headers.host || 'localhost';
-    if (req.url.startsWith('/api/')) {
+    if (req.url.startsWith('/api/') || /^\/embed\/?(\?|$)/.test(req.url)) {
       const r = new Request('http://' + host + req.url, {
         method: req.method, headers: req.headers,
         body: ['GET', 'HEAD'].includes(req.method) ? undefined : Readable.toWeb(req), duplex: 'half',

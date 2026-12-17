@@ -67,6 +67,26 @@ Section **Utilisateurs** du menu :
 
 Un autre administrateur peut le réinitialiser. S'il n'y en a pas : sur app.netlify.com, ouvrez le projet → **Blobs** → store `auth` → supprimez l'entrée `users`. Au prochain accès, le site propose de recréer le compte administrateur. Les données comptables ne sont pas touchées. Recréez ensuite les autres comptes.
 
+## Intégration dans un hub (iframe)
+
+L'application peut s'afficher dans un autre site (hub interne regroupant plusieurs webapps).
+
+1. Ouvrez l'application directement (pas dans le hub), connectez-vous en administrateur.
+2. Section **Utilisateurs → Intégration dans un hub** : indiquez l'adresse du hub (ex. `https://hub.lewys.fr`, une par ligne), puis **Enregistrer**.
+3. Dans le hub, intégrez l'adresse **`https://votre-site.netlify.app/embed`** (bouton « Copier le code d'intégration ») :
+
+```html
+<iframe src="https://votre-site.netlify.app/embed" title="Lewys · Pilotage financier"
+        style="width:100%;height:100%;min-height:720px;border:0"
+        allow="clipboard-write; storage-access"></iframe>
+```
+
+- Seuls les hubs listés peuvent afficher l'application ; l'adresse principale (`/`) reste impossible à intégrer.
+- Si le hub utilise l'attribut `sandbox`, il doit inclure : `allow-scripts allow-same-origin allow-forms allow-popups allow-downloads allow-modals allow-storage-access-by-user-activation`.
+- Si le hub a sa propre politique de sécurité (CSP), elle doit autoriser ce site dans `frame-src`.
+- Dans le hub, on se connecte une première fois avec son identifiant (la session du hub est distincte de celle de l'onglet direct).
+- Si un navigateur bloque les cookies tiers, l'écran de connexion le signale et propose d'ouvrir l'application dans un nouvel onglet.
+
 ## Sécurité
 
 - Mots de passe jamais stockés en clair : empreintes scrypt avec sel, vérifiées côté serveur à temps constant.

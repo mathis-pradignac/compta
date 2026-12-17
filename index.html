@@ -32,6 +32,8 @@ pre,.scroll{overflow-x:auto}code{overflow-wrap:anywhere}html{scroll-padding-top:
 .brand img{height:34px;width:auto}.brand .sep{width:1px;height:30px;background:var(--line)}
 .brand .bt{font-family:var(--z);font-size:10.5px;letter-spacing:.08em;line-height:1.35;color:var(--mute);text-transform:uppercase}.brand .bt b{display:block;font-weight:400;color:var(--ink);font-size:11px}
 .tools{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+/* affichage dans un hub (iframe) : en-tête plus compact */
+.embedded .top{min-height:52px;padding-block:6px}.embedded .brand .sep,.embedded .brand .bt{display:none}.embedded .brand img{max-height:26px}.embedded #login .la{display:none}.embedded #login{grid-template-columns:minmax(0,1fr)}
 .top select,.top input{background:var(--card);border:1px solid var(--line);color:var(--ink);border-radius:var(--r1);min-height:42px;padding:6px 10px;font-size:15px}
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:42px;padding:8px 16px;border-radius:var(--r1);border:0;background:var(--brand);color:#fff;font-weight:700;cursor:pointer;text-decoration:none;font-size:15px;white-space:nowrap}
 .btn:hover{background:#2C19A8}.btn:disabled{opacity:.5;cursor:default}
@@ -47,6 +49,7 @@ pre,.scroll{overflow-x:auto}code{overflow-wrap:anywhere}html{scroll-padding-top:
     <label><span class="vh">Période analysée</span><select id="per" aria-label="Période analysée"></select></label>
     <span id="perCustom" class="tools" hidden><input type="date" id="pf" aria-label="Du"><input type="date" id="pt" aria-label="Au"></span>
     <button class="btn" id="imp" disabled>Importer un export</button>
+    <a class="btn g s" id="popout" href="/" target="_blank" rel="noopener" hidden>Ouvrir dans un onglet</a>
     <span id="who" hidden><span>Connecté : <b id="whoN"></b></span><button class="btn g s" id="logout">Déconnexion</button></span>
   </div>
 </header>

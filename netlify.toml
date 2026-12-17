@@ -1,4 +1,6 @@
 # Site statique + une fonction serveur (/api) pour la connexion et le stockage.
+# L'adresse /embed (servie par la fonction) est la version à intégrer dans un hub (iframe) :
+# les sites autorisés se règlent dans l'application, section Utilisateurs. L'adresse principale reste non intégrable.
 [build]
   publish = "."
   command = ""
